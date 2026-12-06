@@ -1,0 +1,87 @@
+back
+
+http://localhost:8000/docs
+
+front
+
+http://localhost:5173/
+
+
+PENDIENTES
+- si desconectas el usb y vuelves a conectar que vuelva a sincronizar
+- la busqueda de albumes y artistas sin que se equivoque, con todo y fts 
+- cuando encuentre artista salga una vista con sus albumes 
+- animaciones
+- boton con modal vista donde indiques que raiz quiere leer los archivos flac 
+- ordene la vista izquierda por escuchas recientes de album , alfabetico, tamaño, 
+- aleatorio 
+- playlist compatibles con mi m0s 
+- mejorar acerca de
+- readme 
+- hacer que desde el docker prenda los servicios para solo prender el docker y entrar a la web
+-
+-
+
+
+OPTIMIZACIONES
+
+Hechas
+- [x] /api/info crasheaba (usaba MUSIC_DIR en vez de Config.MUSIC_DIR)
+- [x] escaneo incremental: ya no borra la BD, los IDs se mantienen, si el USB no esta montado no toca nada (/api/scan?full=true reconstruye desde 0)
+- [x] lock real contra escaneos simultaneos + ya no escanea 2 veces al arrancar
+- [x] /api/status devuelve scanning y progress; el Navbar muestra el progreso real
+- [x] MUSIC_DIR desde env var y la ruta elegida se guarda en settings.json (junto a la BD)
+
+Pendientes - rendimiento
+- caratulas: /api/covers abre el FLAC en cada request -> cache en disco por album (extraer en el escaneo), headers Cache-Control/ETag, thumbnails chicos (Pillow), loading="lazy" en los <img>
+- busqueda: debounce ~300ms en el watch(search) de Library.vue (hoy 1 fetch por tecla); el ilike %x% no usa indices -> base para FTS5
+- indices: falta (album, track_number) y added_at; sobran los de filename y title
+- /api/tracks hace COUNT en cada pagina del scroll infinito, solo hace falta en la pagina 1
+- polling del Navbar sigue haciendo 2 requests (/info + /status) cada 3s
+- SQLite: PRAGMA journal_mode=WAL y synchronous=NORMAL en database.py
+- scroll infinito: usar push en vez de [...tracks, ...nuevos]; AbortController para que no se mezclen resultados al cambiar la busqueda; virtualizar si hay miles
+- vista de album limitada a 100 pistas (limit=100 en Library.vue, le=100 en el backend)
+- la biblioteca no se refresca sola cuando termina un escaneo
+
+Pendientes - calidad / mantenimiento
+- URL http://localhost:8000 hardcodeada en Navbar, Library y Player -> VITE_API_URL o proxy de Vite (necesario para lo de nginx)
+- /api/albums agrupa solo por nombre: 2 albumes "Greatest Hits" se mezclan -> agrupar por (album, albumartist)
+- Player: togglePlay ignora la promesa de audio.play() y isPlaying se puede desincronizar -> usar eventos play/pause del <audio>; imports sin usar
+- seguridad: /api/directories lista cualquier carpeta del contenedor (restringir a /Volumes o /music), except: desnudo en get_cover, CORS *
+- repo: .env, volumes/db/flac_metadata.db y __pycache__ commiteados -> .gitignore + git rm --cached; Pagination.vue sin usar; nginx.conf vacio
+- migraciones: sin Alembic, cambiar el modelo Track obliga a borrar la BD
+- SQLAlchemy 2.0.21 no funciona con Python 3.13 (en Docker se usa 3.11, ok)
+
+services:
+  api:
+    build: ./backend
+    container_name: flac_backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000" # Exponemos el backend directamente para probarlo
+    volumes:
+      - ${MUSIC_PATH}:/music:ro
+      - ./volumes/db:/app/db # Restablecemos el guardado de la base de datos
+    networks:
+      - internal_net
+    environment:
+      - MUSIC_DIR=/music
+      - DATABASE_URL=sqlite:////app/db/flac_metadata.db
+
+  proxy:
+    image: nginx:alpine
+    container_name: flac_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${MUSIC_PATH}:/music:ro # Nginx lee directo del Shanling/SD
+    networks:
+      - internal_net
+    depends_on:
+      - api
+
+networks:
+  internal_net:
+    driver: bridge
