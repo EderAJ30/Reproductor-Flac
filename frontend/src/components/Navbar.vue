@@ -2,14 +2,16 @@
 import { ref, onMounted, onUnmounted } from "vue";
 
 const libraryInfo = ref({ path: "", total: 0 });
-const deviceStatus = ref({ connected: false });
+const deviceStatus = ref({ connected: false, scanning: false, progress: null });
 const isScanning = ref(false);
 const showModal = ref(false);
 
 // Variables del explorador de archivos
 const currentExplorePath = ref("/Volumes");
 const directories = ref([]);
-let statusInterval = null;
+let statusTimer = null;
+// Margen tras pulsar "Sincronizar": la tarea en segundo plano tarda un instante en marcar scanning=true
+let scanRequestedAt = 0;
 
 const fetchData = async () => {
   try {
@@ -21,9 +23,18 @@ const fetchData = async () => {
     const status = await statusRes.json();
     libraryInfo.value = { path: info.library_path, total: info.total_tracks };
     deviceStatus.value = status;
+    isScanning.value = status.scanning || Date.now() - scanRequestedAt < 2000;
   } catch (error) {
     deviceStatus.value.connected = false;
   }
+};
+
+// Polling rápido mientras se escanea, lento en reposo
+const schedulePoll = () => {
+  statusTimer = setTimeout(async () => {
+    await fetchData();
+    schedulePoll();
+  }, isScanning.value ? 1000 : 3000);
 };
 
 // Navegar carpetas desde el backend
@@ -54,38 +65,39 @@ const openModal = () => {
 
 const savePath = async () => {
   try {
-    await fetch("http://localhost:8000/api/settings/path", {
+    const res = await fetch("http://localhost:8000/api/settings/path", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: currentExplorePath.value }),
     });
+    if (!res.ok) throw new Error((await res.json()).detail);
     showModal.value = false;
+    scanRequestedAt = Date.now();
+    isScanning.value = true;
     fetchData();
   } catch (error) {
-    console.error("Error guardando ruta");
+    console.error("Error guardando ruta", error);
   }
 };
 
 const triggerManualScan = async () => {
-  if (!deviceStatus.value.connected) return;
+  if (!deviceStatus.value.connected || isScanning.value) return;
+  scanRequestedAt = Date.now();
   isScanning.value = true;
   try {
     await fetch("http://localhost:8000/api/scan", { method: "POST" });
-    setTimeout(() => {
-      fetchData();
-      isScanning.value = false;
-    }, 3000);
   } catch (error) {
+    scanRequestedAt = 0;
     isScanning.value = false;
   }
 };
 
-onMounted(() => {
-  fetchData();
-  statusInterval = setInterval(fetchData, 3000);
+onMounted(async () => {
+  await fetchData();
+  schedulePoll();
 });
 
-onUnmounted(() => clearInterval(statusInterval));
+onUnmounted(() => clearTimeout(statusTimer));
 </script>
 
 <template>
@@ -137,6 +149,10 @@ onUnmounted(() => clearInterval(statusInterval));
             >
             <span class="mx-1.5">•</span>{{ libraryInfo.total }} pistas
             indexadas
+            <template v-if="deviceStatus.scanning && deviceStatus.progress">
+              <span class="mx-1.5">•</span>Escaneando
+              {{ deviceStatus.progress.processed }} archivos...
+            </template>
           </p>
         </div>
       </div>

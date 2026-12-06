@@ -10,14 +10,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, desc, func
 from .database import engine, Base, get_db
 from .models import Track
-from .scanner import scan_directory, monitor_usb, Config
+from .scanner import scan_directory, monitor_usb, save_music_dir, is_dir_available, Config
 
 Base.metadata.create_all(bind=engine)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # monitor_usb lanza el escaneo inicial en cuanto detecta la ruta disponible
     threading.Thread(target=monitor_usb, daemon=True).start()
-    threading.Thread(target=scan_directory, daemon=True).start()
     yield
 
 app = FastAPI(title="FLAC Player API", lifespan=lifespan)
@@ -28,30 +28,34 @@ class PathUpdate(BaseModel):
 
 @app.post("/api/settings/path")
 def update_path(data: PathUpdate, background_tasks: BackgroundTasks):
+    if not os.path.isdir(data.path):
+        raise HTTPException(400, "La ruta no existe o no es una carpeta")
     Config.MUSIC_DIR = data.path
     Config.last_status = False
-    # Escanear desde 0 al guardar nueva ruta
-    background_tasks.add_task(scan_directory, force_clear=True)
+    save_music_dir(data.path)  # Persistida: sobrevive a reinicios
+    # Escaneo incremental: las pistas fuera de la nueva ruta se eliminan, el resto conserva su ID
+    background_tasks.add_task(scan_directory)
     return {"status": "ok", "path": Config.MUSIC_DIR}
 
 @app.post("/api/scan")
-def trigger_scan(background_tasks: BackgroundTasks):
-    # El botón "Sincronizar" ahora limpia duplicados y empieza de 0
-    background_tasks.add_task(scan_directory, force_clear=True)
+def trigger_scan(background_tasks: BackgroundTasks, full: bool = False):
+    # Incremental por defecto; ?full=true reconstruye la biblioteca desde 0
+    background_tasks.add_task(scan_directory, force_clear=full)
     return {"status": "ok"}
-  
+
 @app.get("/api/status")
 def get_device_status():
-    try:
-        is_mounted = os.path.exists(Config.MUSIC_DIR) and len(os.listdir(Config.MUSIC_DIR)) > 0
-        return {"connected": is_mounted, "path": Config.MUSIC_DIR}
-    except Exception:
-        return {"connected": False, "path": Config.MUSIC_DIR}
+    return {
+        "connected": is_dir_available(Config.MUSIC_DIR),
+        "path": Config.MUSIC_DIR,
+        "scanning": Config.is_scanning,
+        "progress": Config.progress,
+    }
 
 @app.get("/api/info")
 def get_library_info(db: Session = Depends(get_db)):
     total = db.query(Track).count()
-    return {"library_path": MUSIC_DIR, "total_tracks": total}
+    return {"library_path": Config.MUSIC_DIR, "total_tracks": total}
 
 @app.get("/api/tracks")
 def get_tracks(
