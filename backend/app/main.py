@@ -51,7 +51,7 @@ def get_device_status():
 @app.get("/api/info")
 def get_library_info(db: Session = Depends(get_db)):
     total = db.query(Track).count()
-    return {"library_path": MUSIC_DIR, "total_tracks": total}
+    return {"library_path": Config.MUSIC_DIR, "total_tracks": total}
 
 @app.get("/api/tracks")
 def get_tracks(
